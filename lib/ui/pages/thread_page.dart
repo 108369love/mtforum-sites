@@ -1219,19 +1219,6 @@ class _ThreadPageState extends State<ThreadPage> {
         firstPostIsOp: _posts.isNotEmpty && _posts.first.isOp,
       );
 
-  /// 楼层正文的纯文本：屏蔽规则不该被 HTML 标签名命中。
-  String _plainText(String html) {
-    final withoutTags = html.replaceAll(RegExp(r'<[^>]*>'), ' ');
-    return withoutTags
-        .replaceAll('&nbsp;', ' ')
-        .replaceAll('&amp;', '&')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-  }
-
   Widget _maskedBanner(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Container(

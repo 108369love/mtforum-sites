@@ -43,7 +43,7 @@ class _CommentFilterPageState extends State<CommentFilterPage> {
                 maxLength: 100,
                 decoration: const InputDecoration(
                   labelText: '关键词或正则表达式',
-                  hintText: '例如：加微信 / ^(.{0,3})$',
+                  hintText: r'例如：加微信 / ^(.{0,3})$',
                 ),
               ),
               SwitchListTile(

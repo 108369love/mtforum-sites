@@ -20,14 +20,14 @@ class AboutPage extends StatelessWidget {
     await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   }
 
-  Future<void> _checkUpdate() async {
+  Future<void> _checkUpdate(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
     messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(const SnackBar(content: Text('正在检查更新…')));
     try {
       final update = await UpdateChecker.check();
-      if (!mounted) return;
+      if (!context.mounted) return;
       messenger.hideCurrentSnackBar();
       if (update == null) {
         messenger.showSnackBar(const SnackBar(content: Text('已是最新版本')));
@@ -51,7 +51,7 @@ class AboutPage extends StatelessWidget {
       );
       if (open == true) _open(update.url);
     } catch (e) {
-      if (!mounted) return;
+      if (!context.mounted) return;
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(SnackBar(content: Text('检查更新失败：$e')));
     }
@@ -135,7 +135,7 @@ class AboutPage extends StatelessWidget {
                   title: const Text('检查更新'),
                   subtitle: Text('当前版本 ${AppConfig.versionLabel}'),
                   trailing: const Icon(Icons.chevron_right_rounded, size: 17),
-                  onTap: _checkUpdate,
+                  onTap: () => _checkUpdate(context),
                 ),
                 Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.45)),
                 ListTile(
