@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,8 @@ import '../../services/browse_history.dart';
 import '../../services/offline_thread_cache.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/comment_filter.dart';
+import 'comment_filter_page.dart';
 import '../../core/app_config.dart';
 import '../../core/http_session.dart';
 import '../../core/native_bridge.dart';
@@ -86,6 +89,9 @@ class _ThreadPageState extends State<ThreadPage> {
 
   ThreadDetail? _detail;
   final List<ForumPost> _posts = [];
+
+  /// 已屏蔽的楼层数（按本机规则），只影响显示，不动数据。
+  int _masked = 0;
   bool _loading = true;
   bool _loadingMore = false;
   bool _sending = false;
@@ -125,6 +131,10 @@ class _ThreadPageState extends State<ThreadPage> {
   @override
   void initState() {
     super.initState();
+    // 本机屏蔽规则：先读出来，首次渲染就按规则过滤。
+    unawaited(CommentFilterStore.ensureLoaded().then((_) {
+      if (mounted) setState(() {});
+    }));
     final preview = widget.previewDetail;
     if (preview != null) {
       _detail = preview;
@@ -1209,6 +1219,53 @@ class _ThreadPageState extends State<ThreadPage> {
         firstPostIsOp: _posts.isNotEmpty && _posts.first.isOp,
       );
 
+  /// 楼层正文的纯文本：屏蔽规则不该被 HTML 标签名命中。
+  String _plainText(String html) {
+    final withoutTags = html.replaceAll(RegExp(r'<[^>]*>'), ' ');
+    return withoutTags
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  Widget _maskedBanner(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(top: 8, bottom: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.visibility_off_outlined, size: 16, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '已屏蔽 $_masked 条回复',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).push<void>(commentFilterRoute()),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 30),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('管理规则', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBody() {
     if (_loading && _posts.isEmpty) {
       return const FeedSkeleton(count: 3);
@@ -1230,6 +1287,18 @@ class _ThreadPageState extends State<ThreadPage> {
       );
     }
 
+    final visible = <ForumPost>[];
+    var masked = 0;
+    for (final post in _posts) {
+      // 楼主楼层始终保留，免得把主题本身藏掉。
+      if (!post.isOp && CommentFilterStore.blocked(_plainText(post.html))) {
+        masked += 1;
+        continue;
+      }
+      visible.add(post);
+    }
+    _masked = masked;
+
     return RefreshIndicator(
       onRefresh: _refreshKeepPosition,
       // 顶栏是玻璃、正文从它背后穿过，下拉圆圈要落到顶栏下面才看得见。
@@ -1238,12 +1307,20 @@ class _ThreadPageState extends State<ThreadPage> {
         controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
         padding: EdgeInsets.fromLTRB(kPageGutter, _topInset, kPageGutter, _composerBottomPadding),
-        itemCount: 1 + _posts.length + 1,
+        itemCount: 1 + visible.length + 1,
         itemBuilder: (context, index) {
-          if (index == 0) return _header();
+          if (index == 0) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _header(),
+                if (_masked > 0) _maskedBanner(context),
+              ],
+            );
+          }
           final postIndex = index - 1;
-          if (postIndex < _posts.length) {
-            final post = _posts[postIndex];
+          if (postIndex < visible.length) {
+            final post = visible[postIndex];
             if (postIndex == 1 && _showsSectionHeader) {
               final scheme = Theme.of(context).colorScheme;
               return Column(

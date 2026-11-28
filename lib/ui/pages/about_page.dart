@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/update_checker.dart';
 import '../../core/app_config.dart';
 import '../widgets/glass_app_bar.dart';
 
@@ -17,6 +18,43 @@ class AboutPage extends StatelessWidget {
 
   Future<void> _open(String url) async {
     await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> _checkUpdate() async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('正在检查更新…')));
+    try {
+      final update = await UpdateChecker.check();
+      if (!mounted) return;
+      messenger.hideCurrentSnackBar();
+      if (update == null) {
+        messenger.showSnackBar(const SnackBar(content: Text('已是最新版本')));
+        return;
+      }
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('发现新版本 ${update.version}'),
+          content: Text(
+            update.notes.isEmpty ? '当前版本 ${AppConfig.versionLabel}' : update.notes,
+            maxLines: 8,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12, height: 1.6),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('去下载')),
+          ],
+        ),
+      );
+      if (open == true) _open(update.url);
+    } catch (e) {
+      if (!mounted) return;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(content: Text('检查更新失败：$e')));
+    }
   }
 
   @override
@@ -92,6 +130,14 @@ class AboutPage extends StatelessWidget {
             ),
             child: Column(
               children: [
+                ListTile(
+                  leading: const Icon(Icons.system_update_rounded),
+                  title: const Text('检查更新'),
+                  subtitle: Text('当前版本 ${AppConfig.versionLabel}'),
+                  trailing: const Icon(Icons.chevron_right_rounded, size: 17),
+                  onTap: _checkUpdate,
+                ),
+                Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.45)),
                 ListTile(
                   leading: const Icon(Icons.public_rounded),
                   title: const Text('MT论坛'),
