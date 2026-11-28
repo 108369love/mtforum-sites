@@ -978,3 +978,23 @@ class GroupPermission {
   final String value;
   final bool? allowed;
 }
+
+/// 站点草稿箱里的一篇草稿。
+///
+/// Discuz 的草稿还是一条正常主题记录（`invisible = -3`），所以字段和列表项
+/// 一样只有 tid / fid / 标题，其余（板块名、时间）解析得到就带上。
+class ForumDraft {
+  const ForumDraft({
+    required this.tid,
+    required this.fid,
+    required this.subject,
+    this.boardName = '',
+    this.timeText = '',
+  });
+
+  final int tid;
+  final int fid;
+  final String subject;
+  final String boardName;
+  final String timeText;
+}

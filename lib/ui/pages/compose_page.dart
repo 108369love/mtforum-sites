@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/app_config.dart';
 import '../../core/http_session.dart';
+import '../../data/forum_repository.dart';
 import '../../core/pending_upload.dart';
 import '../../data/models.dart';
 import '../../state/app_state.dart';
@@ -16,6 +17,7 @@ import '../widgets/glass_app_bar.dart';
 import '../widgets/glass_controls.dart';
 import '../widgets/measure_height.dart';
 import '../widgets/thread_glass.dart';
+import 'drafts_page.dart';
 import 'login_page.dart';
 import '../navigation/app_routes.dart';
 
@@ -157,6 +159,87 @@ class _ComposePageState extends State<ComposePage> {
     final fid = _fid;
     if (fid != null) await prefs.setInt(_draftFidKey, fid);
     _toast('草稿已保存，下次进入发帖页会自动恢复');
+  }
+
+  /// 存到论坛账号的草稿箱（Discuz 的 `save=1` 发帖），换设备登录也能看到。
+  Future<void> _saveSiteDraft() async {
+    final fid = _fid;
+    if (fid == null) {
+      _toast('先选一个版块');
+      return;
+    }
+    final subject = _subject.text.trim();
+    final message = _message.text.trim();
+    if (subject.isEmpty) {
+      _toast('标题不能为空');
+      return;
+    }
+    if (message.isEmpty) {
+      _toast('正文不能为空');
+      return;
+    }
+    setState(() => _submitting = true);
+    try {
+      final result = await ForumRepository.instance.saveDraft(
+        fid: fid,
+        subject: subject,
+        message: message,
+      );
+      if (!mounted) return;
+      _toast(result);
+      await _clearDraft();
+    } catch (error) {
+      if (!mounted) return;
+      _toast(error is SiteException ? error.message : '存草稿失败：$error');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Future<void> _openDrafts() async {
+    await Navigator.of(context).push(draftsRoute());
+  }
+
+  /// 草稿按钮：本机恢复 / 站点草稿箱两个去处，外加直接打开草稿箱。
+  Future<void> _pickDraftTarget() async {
+    if (_submitting) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.save_outlined),
+              title: const Text('存到本机'),
+              subtitle: const Text('下次打开发帖页自动恢复，不占站点'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _saveDraft();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.cloud_upload_outlined),
+              title: const Text('存到站点草稿箱'),
+              subtitle: const Text('存进论坛账号，换设备登录也能看到'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _saveSiteDraft();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.inbox_outlined),
+              title: const Text('打开发帖草稿箱'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _openDrafts();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _clearDraft() async {
@@ -639,6 +722,11 @@ class _ComposePageState extends State<ComposePage> {
               : '发帖 · ${widget.initialBoardName}',
         ),
         actions: [
+          IconButton(
+            tooltip: '草稿箱',
+            onPressed: _submitting ? null : _openDrafts,
+            icon: const Icon(Icons.inbox_outlined),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: _publishButton(scheme),
@@ -870,7 +958,7 @@ class _ComposePageState extends State<ComposePage> {
             flex: 2,
             child: GlassCard(
               radius: 14,
-              onTap: _submitting ? null : _saveDraft,
+              onTap: _submitting ? null : _pickDraftTarget,
               child: SizedBox(
                 height: 48,
                 child: Row(

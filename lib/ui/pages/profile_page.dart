@@ -12,6 +12,7 @@ import 'about_page.dart';
 import 'black_house_page.dart';
 import 'browse_history_page.dart';
 import 'credit_page.dart';
+import 'drafts_page.dart';
 import 'friends_page.dart';
 import 'followers_page.dart';
 import 'following_page.dart';
@@ -760,6 +761,9 @@ class _ProfilePageState extends State<ProfilePage> with AutomaticKeepAliveClient
                         'view': 'me',
                         'mobile': '2',
                       }, '你还没有收藏帖子');
+                    }),
+                    _MenuItem(Icons.inbox_outlined, '草稿箱', () {
+                      _openPage(const DraftsPage());
                     }),
                     _MenuItem(Icons.history_rounded, '浏览历史', () {
                       _openPage(const BrowseHistoryPage());

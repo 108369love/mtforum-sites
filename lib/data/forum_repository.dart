@@ -3676,6 +3676,315 @@ class ForumRepository {
     return tid == null ? '发布成功' : '发布成功，主题 ID $tid';
   }
 
+  // ---------------------------------------------------------------- 草稿箱
+
+  /// 我的草稿箱。
+  ///
+  /// Discuz 的「草稿」不是独立表：它就是一条 `forum_post`（`invisible = -3`）
+  /// 顶着一条 `forum_thread`（`displayorder = -4`）。所以读写草稿全走发帖/
+  /// 编辑那两张表单，只是多带一个 `save=1`：
+  ///
+  /// * 存新草稿：发帖表单 + `save=1`（网页端「保存草稿」按钮就是先把
+  ///   `input[name=save]` 置 1 再点提交，见 post.htm）；
+  /// * 改草稿：编辑表单 + `save=1`；把它发出去则是编辑表单不给 save；
+  /// * 删草稿：编辑表单 + `delete=1`（与删帖同一条路）；
+  /// * 列表：guide 的 `filter=save`（forum_guide.php 里 `save` → `-3`）。
+  Future<List<ForumDraft>> fetchDrafts({int fid = 0, int page = 1}) async {
+    final result = await _http.get(
+      'forum.php',
+      query: {
+        'mod': 'guide',
+        'view': 'my',
+        'type': 'thread',
+        'filter': 'save',
+        'fid': '$fid',
+        'mobile': '2',
+        'page': '$page',
+      },
+    );
+    _ensureOk(result);
+    return parseDrafts(result.body);
+  }
+
+  /// 解析草稿箱列表。
+  ///
+  /// 草稿行和普通主题行长得几乎一样，只有板块/时间的位置随模板变，所以
+  /// 只认「指向 viewthread 的标题链接」这一个硬锚点，其余字段从祖先行里
+  /// 就近取，取不到就留空——宁可少显示一列，也不要因为模板差异整页空白。
+  @visibleForTesting
+  static List<ForumDraft> parseDrafts(String html) {
+    final doc = parser.parse(html);
+    final drafts = <ForumDraft>[];
+    final seen = <int>{};
+    for (final anchor in doc.querySelectorAll('a[href]')) {
+      final href = anchor.attributes['href'] ?? '';
+      if (!href.contains('viewthread') && !href.contains('thread-')) continue;
+      final tid = RegExp(r'(?:tid=|thread-)(\d+)').firstMatch(href)?.group(1);
+      final id = tid == null ? null : int.tryParse(tid);
+      if (id == null || id <= 0 || !seen.add(id)) continue;
+      final subject = _clean(anchor.text);
+      if (subject.isEmpty || _draftChrome.hasMatch(subject)) continue;
+      final row = _draftRow(anchor);
+      final rowText = row == null ? '' : _clean(row.text);
+      final fidText = RegExp(r'fid=(\d+)').firstMatch(row?.innerHtml ?? '')?.group(1);
+      drafts.add(
+        ForumDraft(
+          tid: id,
+          fid: int.tryParse(fidText ?? '') ?? 0,
+          subject: subject,
+          boardName: _draftBoard(row),
+          timeText: _draftTime.firstMatch(rowText)?.group(0) ?? '',
+        ),
+      );
+    }
+    return drafts;
+  }
+
+  /// 页面上的导航词，不是草稿标题。
+  static final RegExp _draftChrome = RegExp(r'^(查看|回复|登录|注册|下一页|上一页|首页|返回)$');
+
+  /// 草稿行里的时间：相对时间、`11-8`、`2026-11-8 20:06` 三种写法都收。
+  static final RegExp _draftTime = RegExp(
+    r'(\d{4}-\d{1,2}-\d{1,2}(?:\s+\d{1,2}:\d{2})?|\d{1,2}-\d{1,2}(?:\s+\d{1,2}:\d{2})?|\d+\s*(?:秒|分钟|小时|天)前|今天|昨天|前天)',
+  );
+
+  /// 标题链接最近的一层「像一行」的祖先：带上板块链接或时间的那种。
+  static Element? _draftRow(Element anchor) {
+    Node? node = anchor.parent;
+    for (var i = 0; i < 5 && node != null; i++) {
+      if (node is Element) {
+        final html = node.innerHtml;
+        if (html.contains('forumdisplay') || _draftTime.hasMatch(_clean(node.text))) {
+          return node;
+        }
+      }
+      node = node.parent;
+    }
+    final parent = anchor.parent;
+    return parent is Element ? parent : null;
+  }
+
+  /// 行内板块名（`forum.php?mod=forumdisplay&fid=N` 的那个链接）。
+  static String _draftBoard(Element? row) {
+    if (row == null) return '';
+    for (final link in row.querySelectorAll('a[href*="forumdisplay"]')) {
+      final name = _clean(link.text);
+      if (name.isNotEmpty) return name;
+    }
+    return '';
+  }
+
+  /// 打开草稿的编辑表单。
+  ///
+  /// 列表页只给 tid，pid 得从表单的隐藏域里读；先不带 pid 请求，服务端会
+  /// 退回第一楼，读不到再按 `pid=0` 和桌面模板各试一次。
+  Future<({int fid, int pid, String subject, String message, String formhash})> fetchDraftForm({
+    required int tid,
+    required int fid,
+  }) async {
+    String? lastMessage;
+    for (final query in <Map<String, String>>[
+      {
+        'mod': 'post',
+        'action': 'edit',
+        'fid': '$fid',
+        'tid': '$tid',
+        'mobile': '2',
+      },
+      {
+        'mod': 'post',
+        'action': 'edit',
+        'fid': '$fid',
+        'tid': '$tid',
+        'pid': '0',
+        'mobile': '2',
+      },
+      {
+        'mod': 'post',
+        'action': 'edit',
+        'fid': '$fid',
+        'tid': '$tid',
+      },
+    ]) {
+      final page = await _http.get('forum.php', query: query, referer: _threadReferer(tid));
+      _ensureOk(page);
+      final doc = parser.parse(page.body);
+      final textarea = doc.querySelector('textarea[name="message"]');
+      final message = (textarea?.text ?? '').trim();
+      if (message.isEmpty) {
+        lastMessage = _pageMessage(doc);
+        continue;
+      }
+      // 列表页给的 fid 可能没解析到（模板里没渲染板块链接），表单里有隐藏域。
+      final formFid =
+          int.tryParse(doc.querySelector('input[name="fid"]')?.attributes['value'] ?? '') ?? 0;
+      return (
+        fid: formFid > 0 ? formFid : fid,
+        pid: int.tryParse(doc.querySelector('input[name="pid"]')?.attributes['value'] ?? '') ?? 0,
+        subject: (doc.querySelector('input[name="subject"]')?.attributes['value'] ?? '').trim(),
+        message: message,
+        formhash: _findFormhash(page.body),
+      );
+    }
+    throw SiteException(
+      lastMessage != null && lastMessage.isNotEmpty ? lastMessage : '打不开这篇草稿：可能已被删除',
+    );
+  }
+
+  /// 把一篇新帖子存成草稿（不发布）。
+  Future<String> saveDraft({
+    required int fid,
+    required String subject,
+    required String message,
+  }) async {
+    final page = await _http.get(
+      'forum.php',
+      query: {'mod': 'post', 'action': 'newthread', 'fid': '$fid', 'mobile': '2'},
+    );
+    _ensureOk(page);
+    final formhash = _findFormhash(page.body);
+    if (formhash.isEmpty) throw SiteException('无法进入发帖页面');
+    final referer = AppConfig.uri('forum.php', {
+      'mod': 'post',
+      'action': 'newthread',
+      'fid': '$fid',
+      'mobile': '2',
+    }).toString();
+    final response = await _http.post(
+      'forum.php',
+      referer: referer,
+      query: {
+        'mod': 'post',
+        'action': 'newthread',
+        'fid': '$fid',
+        'topicsubmit': 'yes',
+        // 网页端只把 save 放进表单体，服务端读的却是 $_GET；两处都给，
+        // 免得某个版本只认其中一边。
+        'save': '1',
+        'mobile': '2',
+      },
+      form: {
+        'formhash': formhash,
+        'posttime': '${DateTime.now().millisecondsSinceEpoch ~/ 1000}',
+        'wysiwyg': '1',
+        'subject': subject,
+        'message': message,
+        'usesig': '1',
+        'save': '1',
+      },
+    );
+    // 落点各版本不一样（帖子页 / 草稿箱 / 一句话提示），回读草稿箱里有
+    // 没有这篇标题才是可信判据。
+    if (await _draftExists(subject: subject)) return '已存到站点草稿箱';
+    final msg = _pageMessage(parser.parse(response.body));
+    if (msg != null && _looksLikeError(msg)) throw SiteException(msg);
+    if (_landedOnThread(response)) return '已存到站点草稿箱';
+    throw SiteException(msg != null && msg.isNotEmpty ? msg : '草稿保存未生效，请稍后重试');
+  }
+
+  /// 改写一篇已有草稿；[publish] 为真时顺手把它发出去。
+  Future<String> updateDraft({
+    required int fid,
+    required int tid,
+    required int pid,
+    required String subject,
+    required String message,
+    required String formhash,
+    bool publish = false,
+  }) async {
+    final response = await _http.post(
+      'forum.php',
+      referer: _threadReferer(tid),
+      query: {
+        'mod': 'post',
+        'action': 'edit',
+        'fid': '$fid',
+        'tid': '$tid',
+        if (pid > 0) 'pid': '$pid',
+        'editsubmit': 'yes',
+        if (!publish) 'save': '1',
+        'mobile': '2',
+      },
+      form: {
+        'formhash': formhash,
+        'subject': subject,
+        'message': message,
+        'posttime': '${DateTime.now().millisecondsSinceEpoch ~/ 1000}',
+        'usesig': '1',
+        'save': publish ? '' : '1',
+        if (pid > 0) 'pid': '$pid',
+      },
+    );
+    if (publish) {
+      if (_landedOnThread(response)) return '已发布';
+      final msg = _pageMessage(parser.parse(response.body)) ?? '';
+      if (_editAccepted.hasMatch(msg)) return '已发布';
+      if (_looksLikeError(msg)) throw SiteException(msg);
+      throw SiteException(msg.isNotEmpty ? msg : '发布未生效，请稍后重试或到网页端发布');
+    }
+    // 存草稿后草稿应该还在列表里；不在了说明服务端没接。
+    final drafts = await fetchDrafts();
+    if (drafts.any((draft) => draft.tid == tid)) return '草稿已更新';
+    final msg = _pageMessage(parser.parse(response.body));
+    if (msg != null && _looksLikeError(msg)) throw SiteException(msg);
+    throw SiteException(msg != null && msg.isNotEmpty ? msg : '草稿更新未生效，请稍后重试');
+  }
+
+  /// 删除草稿。走「编辑表单 + delete=1」，删完回读列表确认真的不在了。
+  Future<String> deleteDraft({
+    required int fid,
+    required int tid,
+    required int pid,
+    required String formhash,
+    String subject = '',
+    String message = '',
+  }) async {
+    await _http.post(
+      'forum.php',
+      referer: _threadReferer(tid),
+      query: {
+        'mod': 'post',
+        'action': 'edit',
+        'fid': '$fid',
+        'tid': '$tid',
+        if (pid > 0) 'pid': '$pid',
+        'editsubmit': 'yes',
+        'mobile': '2',
+      },
+      form: {
+        'formhash': formhash,
+        'subject': subject,
+        'message': message,
+        // 手机模板只会渲染 delete 勾选框；deletesubmit 是桌面版那套提交名，
+        // 两个都带上，哪个版本认哪个都行。
+        'delete': '1',
+        'deletesubmit': 'yes',
+        'posttime': '${DateTime.now().millisecondsSinceEpoch ~/ 1000}',
+        'usesig': '1',
+        'save': '',
+        if (pid > 0) 'pid': '$pid',
+      },
+    );
+    final drafts = await fetchDrafts();
+    if (drafts.any((draft) => draft.tid == tid)) {
+      throw SiteException('删除未生效，请稍后重试或到网页端删除');
+    }
+    return '草稿已删除';
+  }
+
+  /// 草稿箱里有没有这个标题（保存新草稿时的成功判据）。
+  Future<bool> _draftExists({required String subject}) async {
+    final target = subject.trim();
+    if (target.isEmpty) return false;
+    try {
+      final drafts = await fetchDrafts();
+      return drafts.any((draft) => draft.subject.trim() == target);
+    } catch (_) {
+      // 列表读失败不能反过来判保存失败：正文已经提交上去了。
+      return false;
+    }
+  }
+
   Future<String> addFavorite({required int tid, required String formhash}) async {
     final response = await _http.post(
       'home.php',
